@@ -1,0 +1,14 @@
+[Unit]
+Description=Pet feeder connectivity monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=homebridge
+Group=homebridge
+EnvironmentFile=/etc/restic/ntfy.conf
+StateDirectory=tuya-feeder-monitor
+StateDirectoryMode=0750
+ExecStart=/opt/tuya-feeder/monitor.py
+TimeoutStartSec=60

@@ -1,0 +1,6 @@
+device.json
+*.env
+venv/
+__pycache__/
+state.json
+*.log
