@@ -13,15 +13,34 @@ Working Raspberry Pi scripts for a LeeKooLuu V330L/Q01-style Tuya feeder with ca
 
 ## Existing deployment
 
-The scripts are installed in `/opt/tuya-feeder`, using the Python virtual environment at `/opt/tuya-feeder/venv`. Create the virtual environment there, install the requirements, and copy `device.example.json` to `device.json` with the real device ID, LAN IP and local key. Restrict the directory and configuration to root and the Homebridge service account; do not commit the live configuration.
+The scripts are installed in `/opt/tuya-feeder`, using the Python virtual environment at `/opt/tuya-feeder/venv`. The Homebridge Linux service account must exist.
+
+For a new installation on Debian/Raspberry Pi OS, from the repository's `tuya-feeder` directory:
+
+```sh
+sudo apt install python3-venv iputils-ping
+sudo install -d -o root -g homebridge -m 0750 /opt/tuya-feeder
+sudo python3 -m venv /opt/tuya-feeder/venv
+sudo /opt/tuya-feeder/venv/bin/python -m pip install -r requirements.txt
+sudo install -o root -g root -m 0755 feeder.py monitor.py listen.py /opt/tuya-feeder/
+```
+
+For the first installation only, create the private config if it doesn't already exist:
+
+```sh
+sudo test -e /opt/tuya-feeder/device.json || sudo install -o root -g homebridge -m 0640 device.example.json /opt/tuya-feeder/device.json
+sudoedit /opt/tuya-feeder/device.json
+```
+
+Supply the real device ID, LAN IP and local key. Do not overwrite an existing device configuration or commit it. Restrict access to the Homebridge service account and root. The Python virtual environment and scripts must be readable/executable by that account.
 
 The feeder and monitor use the existing Homebridge Tuya platform credentials from `/var/lib/homebridge/config.json` for cloud requests. They do not require another copy of those credentials. The monitor requires `NTFY_URL` from `/etc/restic/ntfy.conf`, the existing private environment file shared with the backup notification setup. Never commit its contents. The systemd service runs as `homebridge:homebridge` and systemd creates `/var/lib/tuya-feeder-monitor` with mode 0750. The timer starts 30 seconds after boot and runs approximately once a minute.
 
 ```sh
-/opt/tuya-feeder/feeder.py check
-/opt/tuya-feeder/feeder.py preview-regular
-/opt/tuya-feeder/feeder.py preview-vacation
-/opt/tuya-feeder/feeder.py sync
+sudo -u homebridge /opt/tuya-feeder/feeder.py check
+sudo -u homebridge /opt/tuya-feeder/feeder.py preview-regular
+sudo -u homebridge /opt/tuya-feeder/feeder.py preview-vacation
+sudo -u homebridge /opt/tuya-feeder/feeder.py sync
 ```
 
 Homebridge commands use `feeder.py feed` for a momentary feeding switch and `feeder.py vacation` / `feeder.py regular` for a stateful vacation switch. The `sync` action returns its current state as JSON. Manual dispensing is unconfirmed at the point the write returns; do not automatically retry it.
@@ -76,7 +95,7 @@ The model describes DP 206 as four packed bytes, high to low: error type (1 empt
 
 The observed DP 207 schedule consists of 15-character hexadecimal records, differing from the cloud model's binary/base64 description. The existing script matches the first eight characters and changes only the enabled flag at index 8. It reads and verifies the entire schedule through Tuya Cloud, while sending the change over LAN.
 
-Initial local status polling returned `None`, including explicit DP 207 and DP 1 + 207 queries. An `updatedps([207])` request returned error 904 and subsequent connections failed temporarily; causation is not established. A standard command 10 query returned error 905, which does not prove the packet reached the feeder. Avoid repeating these tests without further protocol research. The feeder recovered. Meanwhile, the persistent connection successfully delivered unsolicited updates. Thus local motion and schedule reports are confirmed, but initial state retrieval remains unresolved. A fully local schedule switch must reliably obtain an initial schedule, preserve unrelated records, and verify writes without cloud credentials. Motion could likely be modeled as an event with a timed reset, but that is not implemented here.
+Initial local status polling returned `None`, including explicit DP 207 and DP 1 + 207 queries. An `updatedps([207])` request returned error 904 and subsequent connections failed temporarily; causation is not established. A standard command 10 query returned error 905, which does not prove the packet reached the feeder. Avoid repeating these tests without further protocol research. The feeder recovered. See the [TinyTuya investigation #788](https://github.com/jasonacox/tinytuya/issues/788). A similar feeder is described in [Tuya Local #5843](https://github.com/make-all/tuya-local/issues/5843), including a reported reboot after updatedps. Meanwhile, the persistent connection successfully delivered unsolicited updates. Thus local motion and schedule reports are confirmed, but initial state retrieval remains unresolved. A fully local schedule switch must reliably obtain an initial schedule, preserve unrelated records, and verify writes without cloud credentials. Motion could likely be modeled as an event with a timed reset, but that is not implemented here.
 
 ## Diagnostic
 
@@ -94,5 +113,5 @@ Trigger motion or make a deliberate change in Smart Life and observe the corresp
 - Validate DP 203 command meanings and local DP 202/204/205/206/231 reports against the cloud model.
 - Investigate tuya-local initialization requirements for devices without initial status responses.
 - Investigate motion reset behavior and a suitable event-to-sensor mapping.
-- Prepare a separate tuya-local device definition/contribution after the mapping is validated.
+- Candidate product-ID mapping prepared in [the Tuya Local fork](https://github.com/joshjohanning/tuya-local/tree/feat/leekooluu-q01-pet-feeder); actual Home Assistant integration has not been tested, and upstream submissions are currently restricted.
 - Native HKSV and go2rtc streaming are separate projects; no camera configuration or credentials are included here.
