@@ -48,21 +48,39 @@ The service is a static oneshot; enable the timer, not the service. This documen
 
 Product ID: `ps9wxfltwtga7vai`. Tested TinyTuya 1.22.0 using protocol 3.3 and device type `device22`.
 
-| DP | Evidence |
-| --- | --- |
-| 115 | Repeated distinct motion events received locally; Base64-encoded JSON includes a cloud JPEG reference. No motion-clear report observed during testing. |
-| 201 | Local manual-feed write, plus unsolicited reports during app-triggered dispensing. |
-| 203 | Value 1 observed shortly after one-portion app feeding; exact meaning still needs validation. |
-| 207 | Schedule write works locally; unsolicited schedule changes also received after editing in Smart Life. |
-| 231 | Meaning/behavior not established. |
+| DP | Cloud model code | Access | Local evidence / meaning |
+| --- | --- | --- | --- |
+| 103 | basic_flip | RW | Observed true/false after app toggle. |
+| 106 | motion_sensitivity | RW | Observed enum "1"/"0"; model defines low/medium/high as 0/1/2. |
+| 109 | sd_storge | RO | SD capacity string; not locally tested. |
+| 110 | sd_status | RO | SD status 1–5; not locally tested. |
+| 111 | sd_format | RW | Destructive format command; not tested. |
+| 113 | motion_record | RW | Motion-only recording; not tested. |
+| 115 | movement_detect_pic | RO | Repeated distinct Base64 JSON motion reports with image references; no clear event observed. |
+| 117 | sd_format_state | RO | Format progress/errors; not tested. |
+| 134 | motion_switch | RW | Observed false/true after app toggle. |
+| 150 | record_switch | RW | SD recording enablement; not tested. |
+| 151 | record_mode | RW | Enum 1 event, 2 continuous; not tested. |
+| 201 | feed_num | RW | Local one-portion write works; reports positive portions or model-defined errors -2000 busy, -2001 failure. |
+| 202 | food_weight | RO | Weight per portion in grams, scale 1; not locally observed. |
+| 203 | feed_control | RW | Model describes control command followed by history data; value 1 observed after app feeding; command meanings unverified. |
+| 204 | realtime_data | RO | Encoded real-time status; not locally observed. |
+| 205 | weight | RW | Model describes hundreds digit as remote feeding enablement and lower digits as automatic portions; unverified. |
+| 206 | history_data | RO | Packed history/error data; not locally observed. |
+| 207 | schedule | RW | Local write and app-triggered reports confirmed. |
+| 231 | feed_report | RO | Model defines 0 failure, 1–20 portions dispensed; not locally observed. |
 
-DP 207 consists of 15-character hexadecimal records. The existing script matches the first eight characters and changes only the enabled flag at index 8. It reads and verifies the entire schedule through Tuya Cloud, while sending the change over LAN.
+Numeric IDs and access modes come from the read-only Tuya cloud thing model endpoint (`/v2.0/cloud/thing/{device_id}/model`, model ID `0000004a2b`). Model metadata is not proof of local firmware support. SD recording settings were not tested because no card was installed.
 
-Initial local status polling returned `None`, yet the persistent connection successfully delivered unsolicited updates. Thus local motion and schedule reports are confirmed, but initial state retrieval remains unresolved. A fully local schedule switch must reliably obtain an initial schedule, preserve unrelated records, and verify writes without cloud credentials. Motion could likely be modeled as an event with a timed reset, but that is not implemented here.
+The model describes DP 206 as four packed bytes, high to low: error type (1 empty, 2 insufficient food, 3 blockage), feeding type (description mentions automatic, manual and Alexa), actual portions, and incrementing report ID. Exact encoding and the declared scale of 1 require validation against real reports; do not deliberately jam or empty the feeder to test it.
+
+The observed DP 207 schedule consists of 15-character hexadecimal records, differing from the cloud model's binary/base64 description. The existing script matches the first eight characters and changes only the enabled flag at index 8. It reads and verifies the entire schedule through Tuya Cloud, while sending the change over LAN.
+
+Initial local status polling returned `None`, including explicit DP 207 and DP 1 + 207 queries. An `updatedps([207])` request returned error 904 and subsequent connections failed temporarily; causation is not established. A standard command 10 query returned error 905, which does not prove the packet reached the feeder. Avoid repeating these tests without further protocol research. The feeder recovered. Meanwhile, the persistent connection successfully delivered unsolicited updates. Thus local motion and schedule reports are confirmed, but initial state retrieval remains unresolved. A fully local schedule switch must reliably obtain an initial schedule, preserve unrelated records, and verify writes without cloud credentials. Motion could likely be modeled as an event with a timed reset, but that is not implemented here.
 
 ## Diagnostic
 
-Run the listener temporarily using the existing virtual environment:
+Run the listener temporarily using the existing virtual environment. It sends an immediate heartbeat and periodic heartbeats, but deliberately skips initial status polling:
 
 ```sh
 sudo /opt/tuya-feeder/venv/bin/python -u /opt/tuya-feeder/listen.py
@@ -73,7 +91,8 @@ Trigger motion or make a deliberate change in Smart Life and observe the corresp
 ## Follow-up
 
 - Investigate reliable local status retrieval and DP 207 readback.
-- Determine DP 203 and DP 231 semantics and other useful status datapoints.
+- Validate DP 203 command meanings and local DP 202/204/205/206/231 reports against the cloud model.
+- Investigate tuya-local initialization requirements for devices without initial status responses.
 - Investigate motion reset behavior and a suitable event-to-sensor mapping.
 - Prepare a separate tuya-local device definition/contribution after the mapping is validated.
 - Native HKSV and go2rtc streaming are separate projects; no camera configuration or credentials are included here.
