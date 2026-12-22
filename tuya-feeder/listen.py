@@ -17,9 +17,8 @@ d.set_socketTimeout(5)
 d.set_socketRetryLimit(1)
 
 try:
-    print("Initial status:", d.status(), flush=True)
     print("Listening for local updates (Ctrl+C to stop)...")
-    last_heartbeat = time.monotonic()
+    last_heartbeat = 0
     while True:
         if time.monotonic() - last_heartbeat >= 10:
             d.heartbeat(nowait=True)
