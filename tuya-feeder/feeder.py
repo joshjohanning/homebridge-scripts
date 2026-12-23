@@ -211,14 +211,16 @@ class ScheduleCache:
         self.path.unlink(missing_ok=True)
         self.sync_directory()
 
-    def remember(self, schedule, source, now, cloud_attempt_at=None):
+    def remember(self, schedule, source, now, cloud_attempt_at=None,
+                 mode_cloud_attempt_at=None):
         parse_schedule(schedule)
         state = {
             "device_id": self.device_id,
             "schedule": schedule,
             "source": source,
             "updated_at": now,
-            "cloud_attempt_at": cloud_attempt_at
+            "cloud_attempt_at": cloud_attempt_at,
+            "mode_cloud_attempt_at": mode_cloud_attempt_at
         }
         self.save(state)
         return state
@@ -255,6 +257,38 @@ def current_schedule(cache, config, now, read_cloud, force_cloud=False):
         raise
 
 
+def reconcile_mode(cache, config, state, now, read_cloud):
+    """Optionally import only the cloud-observed mode, never schedule definitions."""
+    interval = config.get("schedule_mode_reconcile_seconds", 0)
+    if config.get("schedule_local_only") is not True:
+        return state
+    if type(interval) is not int or interval <= 0:
+        return state
+    last_attempt = state.get("mode_cloud_attempt_at")
+    if isinstance(last_attempt, (int, float)) and 0 <= now - last_attempt < interval:
+        return state
+
+    # Throttle failed attempts too, even if the process stops during the query.
+    state["mode_cloud_attempt_at"] = now
+    cache.save(state)
+    try:
+        cloud_mode = get_mode(parse_schedule(read_cloud(config)))
+    except Exception:
+        # Cloud is optional. Never invalidate the local cache on a read failure.
+        print("Optional cloud mode check failed; retaining cached mode", file=sys.stderr)
+        return state
+
+    if cloud_mode == "unknown":
+        print("Cloud schedule has no recognized mode; retaining cached mode", file=sys.stderr)
+        return state
+
+    updated = change_mode(parse_schedule(state["schedule"]), cloud_mode)
+    if updated != state["schedule"]:
+        state.update(schedule=updated, source="cloud-mode", updated_at=now)
+        cache.save(state)
+    return state
+
+
 def schedule_action(action, config, cache, read_cloud=read_cloud_schedule,
                     write=write_schedule, clock=time.time, input_stream=None):
     with cache.locked():
@@ -273,6 +307,8 @@ def schedule_action(action, config, cache, read_cloud=read_cloud_schedule,
             return
 
         state = current_schedule(cache, config, now, read_cloud)
+        if action == "sync":
+            state = reconcile_mode(cache, config, state, now, read_cloud)
         original = state["schedule"]
         records = parse_schedule(original)
         current = get_mode(records)
@@ -303,7 +339,8 @@ def schedule_action(action, config, cache, read_cloud=read_cloud_schedule,
         write(config, updated)
         confirmed_at = clock()
         # Allow cloud propagation before the next automatic reconciliation.
-        cache.remember(updated, "local-report", confirmed_at, confirmed_at)
+        cache.remember(updated, "local-report", confirmed_at, confirmed_at,
+                       mode_cloud_attempt_at=confirmed_at)
         print(f"Verified schedule by local DP 207 report: {mode}")
 
 

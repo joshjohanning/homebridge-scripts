@@ -126,6 +126,111 @@ class ScheduleTests(unittest.TestCase):
         self.action("preview-vacation")
         self.write.assert_not_called()
 
+    def enable_mode_reconciliation(self):
+        self.config.update(schedule_local_only=True,
+                           schedule_mode_reconcile_seconds=3600)
+        self.action("seed-schedule", self.regular)
+
+    def test_hourly_mode_only_reconciliation(self):
+        self.enable_mode_reconciliation()
+        self.assertEqual(json.loads(self.action("sync")), {"On": False})
+        self.read.assert_called_once()
+        # Cloud-only changes include a different unmanaged portion and record.
+        other = self.vacation.replace("010600031000000", "010600051000000")
+        other += "010900021000000"
+        self.read.return_value = other
+        self.now += 3599
+        self.assertEqual(json.loads(self.action("sync")), {"On": False})
+        self.read.assert_called_once()
+        self.now += 1
+        self.assertEqual(json.loads(self.action("sync")), {"On": True})
+        self.assertEqual(self.read.call_count, 2)
+        self.assertEqual(self.cache.load()["schedule"], self.vacation)
+        self.assertEqual(self.cache.load()["source"], "cloud-mode")
+        self.write.assert_not_called()
+        # Subsequent writes still use the original full local definition.
+        self.action("regular")
+        self.write.assert_called_once_with(self.config, self.regular)
+
+    def test_mode_reconcile_cloud_failure_retains_cache_and_throttles(self):
+        self.enable_mode_reconciliation()
+        self.read.side_effect = feeder.CloudUnavailable("unavailable")
+        self.assertEqual(json.loads(self.action("sync")), {"On": False})
+        self.assertEqual(self.cache.load()["schedule"], self.regular)
+        self.now += 3599
+        self.action("sync")
+        self.read.assert_called_once()
+        self.now += 1
+        self.read.side_effect = None
+        self.read.return_value = self.vacation
+        self.assertEqual(json.loads(self.action("sync")), {"On": True})
+        self.assertEqual(self.read.call_count, 2)
+        self.write.assert_not_called()
+
+    def test_mode_reconcile_rejects_unrecognized_or_malformed_cloud(self):
+        self.enable_mode_reconciliation()
+        key = sorted(feeder.VACATION)[0]
+        mixed = self.vacation.replace(key + "1", key + "0")
+        changed_portion = self.vacation.replace(key, key[:-1] + "3")
+        for raw in ("bad", mixed, changed_portion, None):
+            with self.subTest(raw=raw):
+                self.read.return_value = raw
+                self.assertEqual(json.loads(self.action("sync")), {"On": False})
+                self.assertEqual(self.cache.load()["schedule"], self.regular)
+                self.assertEqual(self.cache.load()["source"], "manual")
+                self.now += 3600
+        self.assertEqual(self.read.call_count, 4)
+        self.write.assert_not_called()
+
+    def test_mode_reconcile_only_runs_on_sync_and_waits_after_write(self):
+        self.enable_mode_reconciliation()
+        self.action("preview-vacation")
+        self.action("vacation")
+        self.read.assert_not_called()
+        self.now += 3599
+        self.assertEqual(json.loads(self.action("sync")), {"On": True})
+        self.read.assert_not_called()
+        self.now += 1
+        self.assertEqual(json.loads(self.action("sync")), {"On": False})
+        self.read.assert_called_once()
+        self.write.assert_called_once_with(self.config, self.vacation)
+
+    def test_mode_reconcile_does_not_bootstrap_missing_or_uncertain_cache(self):
+        self.enable_mode_reconciliation()
+        self.write.side_effect = RuntimeError("No report")
+        with self.assertRaisesRegex(RuntimeError, "No report"):
+            self.action("vacation")
+        with self.assertRaisesRegex(RuntimeError, "No valid schedule cache"):
+            self.action("sync")
+        self.read.assert_not_called()
+        self.assertIsNone(self.cache.load())
+
+    def test_mode_reconcile_disabled_or_invalid_interval(self):
+        self.enable_mode_reconciliation()
+        for interval in (0, -1, "3600", True, None):
+            with self.subTest(interval=interval):
+                self.config["schedule_mode_reconcile_seconds"] = interval
+                self.assertEqual(json.loads(self.action("sync")), {"On": False})
+        self.read.assert_not_called()
+
+    def test_old_cache_reconciles_without_new_metadata(self):
+        self.enable_mode_reconciliation()
+        state = self.cache.load()
+        state.pop("mode_cloud_attempt_at")
+        self.cache.save(state)
+        self.read.return_value = self.vacation
+        self.assertEqual(json.loads(self.action("sync")), {"On": True})
+        self.assertEqual(self.cache.load()["mode_cloud_attempt_at"], self.now)
+
+    def test_mode_reconcile_does_not_change_default_hybrid(self):
+        self.config["schedule_mode_reconcile_seconds"] = 3600
+        self.action("sync")
+        self.now += 900
+        self.read.return_value = self.vacation + "010900021000000"
+        self.assertEqual(json.loads(self.action("sync")), {"On": True})
+        self.assertEqual(self.cache.load()["schedule"], self.read.return_value)
+        self.assertEqual(self.read.call_count, 2)
+
     def test_cloud_failure_without_cache(self):
         self.read.side_effect = feeder.CloudUnavailable("unavailable")
         with self.assertRaises(feeder.CloudUnavailable):
