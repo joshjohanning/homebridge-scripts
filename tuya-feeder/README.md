@@ -6,9 +6,10 @@ Working Raspberry Pi scripts for a LeeKooLuu V330L/Q01-style Tuya feeder with ca
 
 - `feeder.py`: local one-portion dispensing and regular/vacation schedule switching.
 - `monitor.py`: LAN ping and cloud connectivity checks, ntfy warnings and recovery notifications.
+- `test_monitor.py`: offline unit tests for alert state, recovery and notification retries.
 - `listen.py`: diagnostic for unsolicited LAN datapoint reports, with a persistent socket and heartbeats.
 - `device.example.json`: placeholder local configuration.
-- `requirements.txt`: dependencies (TinyTuya 1.22.0 tested; requests version not captured).
+- `requirements.txt`: dependencies (TinyTuya 1.22.0 and requests 2.34.2).
 - `systemd/`: actual service and timer definitions from the Pi.
 
 ## Existing deployment
@@ -61,7 +62,33 @@ systemctl list-timers --all tuya-feeder-monitor.timer
 sudo journalctl -u tuya-feeder-monitor.service -n 30 --no-pager
 ```
 
-The service is a static oneshot; enable the timer, not the service. This documents the existing working deployment; no installation or changes to the production Pi were performed by creating this branch.
+The service is a static oneshot; enable the timer, not the service.
+
+### Monitoring behavior
+
+- Reserve the feeder's IP address in the router's DHCP settings and keep `device.json` in sync. A router reboot or DHCP address change can otherwise look like a LAN outage.
+- LAN: checks approximately once per minute, warns after five consecutive failures, and reports recovery after two consecutive successful checks.
+- Cloud: normally checks every 15 minutes, confirms offline or unknown after two matching observations, and reports recovery on a successful online observation. A confirmed LAN recovery also triggers a fresh cloud check.
+- LAN and cloud warnings and recoveries are independent; a LAN recovery does not claim cloud recovery. Each notification is sent on a transition, with approximate observed duration in recovery messages when known. Cloud durations reflect sampling time, not exact device downtime.
+- Notification failures retain the pending alert state and are retried on later checks if the condition persists. Existing state is migrated automatically; legacy alerts lack a recorded cause and start time, so their cause is inferred from available state and duration may be unavailable.
+- Monitoring checks connectivity only; it does not prove that scheduled feeding or camera recordings succeeded. There are no automatic reboot or dispensing actions.
+
+### Update an existing monitor
+
+From the updated repository's `tuya-feeder` directory:
+
+```sh
+python3 -m unittest -v test_monitor.py
+sudo systemctl stop tuya-feeder-monitor.timer
+sudo systemctl stop tuya-feeder-monitor.service
+sudo install -o root -g root -m 0755 monitor.py /opt/tuya-feeder/monitor.py
+sudo systemctl start tuya-feeder-monitor.timer
+sudo systemctl start tuya-feeder-monitor.service
+sudo journalctl -u tuya-feeder-monitor.service -n 10 --no-pager
+sudo cat /var/lib/tuya-feeder-monitor/state.json
+```
+
+No changes to Homebridge, the feeder configuration, existing virtual environment, or systemd definitions are necessary. Do not delete the monitor state when updating. The transition tests run without any device access or external dependencies.
 
 ## Local protocol findings (December 21, 2026)
 
